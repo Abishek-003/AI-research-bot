@@ -1,0 +1,56 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# IDEs
+.vscode/
+.idea/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Secrets / local config
+.env
+.env.*
+*.pem
+*.key
+
+# Build / packaging
+build/
+dist/
+*.egg-info/
+
+# Evaluation outputs
+evaluation_results/
+*.csv
+*.json
+*.txt
+
+# Python notebook checkpoints
+.ipynb_checkpoints/
+
+# Vector DB / generated data
+chroma_db/
+faiss_index/
+*.sqlite3
+*.db
+
+# Logs
+logs/
+*.log
+
+# Caches
+.cache/

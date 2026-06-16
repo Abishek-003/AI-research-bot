@@ -8,14 +8,8 @@ import csv
 import statistics
 from datetime import datetime
 
-from deepeval.test_case import LLMTestCase
-from deepeval.metrics import (
-    AnswerRelevancyMetric,
-    FaithfulnessMetric,
-    ContextualPrecisionMetric,
-    ContextualRecallMetric,
-    ContextualRelevancyMetric,
-)
+from rouge_score import rouge_scorer
+from sentence_transformers import SentenceTransformer, util
 
 from app.pipeline import ResearchRAG
 
@@ -25,6 +19,10 @@ os.makedirs("evaluation_results", exist_ok=True)
 
 with open("evaluation/ground_truth.json", "r", encoding="utf-8") as f:
     dataset = json.load(f)
+
+# Local evaluation models (no API)
+embed_model = SentenceTransformer("all-MiniLM-L6-v2")
+rouge = rouge_scorer.RougeScorer(["rouge1", "rougeL"], use_stemmer=True)
 
 samples = []
 benchmark_results = []
@@ -57,93 +55,69 @@ for item in dataset:
 elapsed = round(time.time() - start_total, 2)
 timestamp = datetime.now().isoformat()
 
-# ── DeepEval Metrics ──────────────────────────────────────────
-answer_relevancy_metric = AnswerRelevancyMetric(
-    threshold=0.7,
-    include_reason=True
-)
+# ── Local Eval Metrics ────────────────────────────────────────
+def cosine_sim(a: str, b: str) -> float:
+    emb1 = embed_model.encode(a, convert_to_tensor=True)
+    emb2 = embed_model.encode(b, convert_to_tensor=True)
+    return round(float(util.cos_sim(emb1, emb2)[0][0]), 4)
 
-faithfulness_metric = FaithfulnessMetric(
-    threshold=0.7,
-    include_reason=True
-)
+def rouge_scores(answer: str, gt: str):
+    scores = rouge.score(gt, answer)
+    return round(scores["rouge1"].fmeasure, 4), round(scores["rougeL"].fmeasure, 4)
 
-contextual_precision_metric = ContextualPrecisionMetric(
-    threshold=0.7,
-    include_reason=True
-)
+def context_similarity(answer: str, contexts: list[str]) -> float:
+    joined = " ".join(contexts) if contexts else ""
+    if not joined.strip():
+        return 0.0
+    return cosine_sim(answer, joined)
 
-contextual_recall_metric = ContextualRecallMetric(
-    threshold=0.7,
-    include_reason=True
-)
+def gt_context_similarity(gt: str, contexts: list[str]) -> float:
+    joined = " ".join(contexts) if contexts else ""
+    if not joined.strip():
+        return 0.0
+    return cosine_sim(gt, joined)
 
-contextual_relevancy_metric = ContextualRelevancyMetric(
-    threshold=0.7,
-    include_reason=True
-)
-
-deepeval_results = []
+eval_results = []
 aggregate_scores = {
-    "answer_relevancy": [],
-    "faithfulness": [],
-    "contextual_precision": [],
-    "contextual_recall": [],
-    "contextual_relevancy": []
+    "semantic_similarity": [],
+    "rouge1_f1": [],
+    "rougeL_f1": [],
+    "answer_context_similarity": [],
+    "groundtruth_context_similarity": []
 }
 
 for sample in samples:
-    test_case = LLMTestCase(
-        input=sample["question"],
-        actual_output=sample["answer"],
-        expected_output=sample["ground_truth"],
-        retrieval_context=sample["contexts"]
-    )
+    answer = sample["answer"]
+    gt = sample["ground_truth"]
+    contexts = sample["contexts"]
 
-    answer_relevancy_metric.measure(test_case)
-    faithfulness_metric.measure(test_case)
-    contextual_precision_metric.measure(test_case)
-    contextual_recall_metric.measure(test_case)
-    contextual_relevancy_metric.measure(test_case)
+    semantic_similarity = cosine_sim(answer, gt)
+    rouge1_f1, rougeL_f1 = rouge_scores(answer, gt)
+    answer_context_sim = context_similarity(answer, contexts)
+    gt_context_sim = gt_context_similarity(gt, contexts)
 
     row = {
         "question": sample["question"],
-        "ground_truth": sample["ground_truth"],
-        "answer": sample["answer"],
-
-        "answer_relevancy": round(answer_relevancy_metric.score, 4),
-        "answer_relevancy_reason": answer_relevancy_metric.reason,
-
-        "faithfulness": round(faithfulness_metric.score, 4),
-        "faithfulness_reason": faithfulness_metric.reason,
-
-        "contextual_precision": round(contextual_precision_metric.score, 4),
-        "contextual_precision_reason": contextual_precision_metric.reason,
-
-        "contextual_recall": round(contextual_recall_metric.score, 4),
-        "contextual_recall_reason": contextual_recall_metric.reason,
-
-        "contextual_relevancy": round(contextual_relevancy_metric.score, 4),
-        "contextual_relevancy_reason": contextual_relevancy_metric.reason,
+        "ground_truth": gt,
+        "answer": answer,
+        "semantic_similarity": semantic_similarity,
+        "rouge1_f1": rouge1_f1,
+        "rougeL_f1": rougeL_f1,
+        "answer_context_similarity": answer_context_sim,
+        "groundtruth_context_similarity": gt_context_sim
     }
 
-    deepeval_results.append(row)
+    eval_results.append(row)
 
-    aggregate_scores["answer_relevancy"].append(answer_relevancy_metric.score)
-    aggregate_scores["faithfulness"].append(faithfulness_metric.score)
-    aggregate_scores["contextual_precision"].append(contextual_precision_metric.score)
-    aggregate_scores["contextual_recall"].append(contextual_recall_metric.score)
-    aggregate_scores["contextual_relevancy"].append(contextual_relevancy_metric.score)
+    aggregate_scores["semantic_similarity"].append(semantic_similarity)
+    aggregate_scores["rouge1_f1"].append(rouge1_f1)
+    aggregate_scores["rougeL_f1"].append(rougeL_f1)
+    aggregate_scores["answer_context_similarity"].append(answer_context_sim)
+    aggregate_scores["groundtruth_context_similarity"].append(gt_context_sim)
 
-metric_names = [
-    "answer_relevancy",
-    "faithfulness",
-    "contextual_precision",
-    "contextual_recall",
-    "contextual_relevancy"
-]
+metric_names = list(aggregate_scores.keys())
 
-deep_scores = {
+local_scores = {
     metric: round(sum(aggregate_scores[metric]) / len(aggregate_scores[metric]), 4)
     for metric in metric_names
 }
@@ -157,7 +131,7 @@ failure_rates = {
     for metric in metric_names
 }
 
-composite_score = round(sum(deep_scores.values()) / len(deep_scores), 4)
+composite_score = round(sum(local_scores.values()) / len(local_scores), 4)
 
 # ── Benchmark Stats ───────────────────────────────────────────
 latencies = [r["latency_seconds"] for r in benchmark_results]
@@ -186,8 +160,8 @@ output = {
     "timestamp": timestamp,
     "total_samples": len(dataset),
     "benchmark": bench_stats,
-    "deepeval": {
-        "metrics": deep_scores,
+    "local_eval": {
+        "metrics": local_scores,
         "composite_score": composite_score,
         "failure_rates": failure_rates
     }
@@ -196,11 +170,11 @@ output = {
 with open("evaluation_results/combined_results.json", "w", encoding="utf-8") as f:
     json.dump(output, f, indent=4, ensure_ascii=False)
 
-# ── Save DeepEval CSV (per-sample) ────────────────────────────
-with open("evaluation_results/deepeval_results.csv", "w", newline="", encoding="utf-8") as f:
-    writer = csv.DictWriter(f, fieldnames=list(deepeval_results[0].keys()))
+# ── Save Local Eval CSV (per-sample) ──────────────────────────
+with open("evaluation_results/local_eval_results.csv", "w", newline="", encoding="utf-8") as f:
+    writer = csv.DictWriter(f, fieldnames=list(eval_results[0].keys()))
     writer.writeheader()
-    writer.writerows(deepeval_results)
+    writer.writerows(eval_results)
 
 # ── Save Benchmark CSV (per-question latency) ─────────────────
 with open("evaluation_results/benchmark_results.csv", "w", newline="", encoding="utf-8") as f:
@@ -226,13 +200,13 @@ with open("evaluation_results/combined_results.txt", "w", encoding="utf-8") as f
     f.write(f"Max Latency:       {bench_stats['max_latency']:.4f} s\n")
     f.write(f"Throughput:        {bench_stats['throughput_qps']:.4f} q/s\n")
 
-    f.write("\n--- DEEPEVAL METRICS ---\n")
+    f.write("\n--- LOCAL EVAL METRICS ---\n")
     f.write(f"Composite Score:   {composite_score:.4f}\n")
-    for metric, score in deep_scores.items():
-        f.write(f"{metric:<25} {score:.4f}\n")
+    for metric, score in local_scores.items():
+        f.write(f"{metric:<30} {score:.4f}\n")
 
     f.write("\n--- FAILURE RATES (score < 0.5) ---\n")
     for metric, rate in failure_rates.items():
-        f.write(f"{metric:<25} {rate:.4f}\n")
+        f.write(f"{metric:<30} {rate:.4f}\n")
 
 print("Evaluation complete. Results saved to evaluation_results/")

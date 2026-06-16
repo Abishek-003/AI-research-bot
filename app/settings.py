@@ -8,7 +8,7 @@ EURI_API_KEY = os.getenv("EURI_API_KEY")
 
 MODEL_NAME = os.getenv(
     "EURI_MODEL",
-    "gpt-4o"
+    "gemini-3-flash"
 )
 
 
